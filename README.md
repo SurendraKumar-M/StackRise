@@ -1,56 +1,83 @@
-# Welcome to your Expo app 👋
+# StackRise — Falling Blocks
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+StackRise is a single-player falling-block puzzle game built with Expo (SDK 58) and Expo Router.
 
-## Get started
+> **Phase 1 complete:** The pure TypeScript falling-block game engine (`src/game/engine/`) is implemented and verified. Gameplay UI and controller (Phase 2) are not implemented yet.
 
-1. Install dependencies
+## Implemented engine (Phase 1)
+
+The engine supports:
+
+- A 10-column × 20-visible-row board (with 2 hidden spawn rows, 22 logical rows total).
+- Seven standard SRS tetrominoes (`I`, `O`, `T`, `S`, `Z`, `J`, `L`) with four rotation states and wall/floor kicks.
+- Gravity ticks, left/right movement, clockwise rotation, soft drop, and hard drop.
+- Collision detection (walls, floor, occupied cells, and hidden spawn rows).
+- Piece locking and horizontal line clearing with downward compaction.
+- Scoring (`100` / `300` / `500` / `800` × level, plus soft/hard drop bonuses) and level progression (every 10 cleared lines, gravity `max(100, 800 - (level - 1) * 70)` ms).
+- Deterministic seeded xorshift32 RNG and seven-piece random-bag generation with a 3-piece preview queue.
+- Top-out game-over detection.
+
+## Requirements
+
+- Node.js and npm (the project uses `package-lock.json`; there is no `bun.lock`).
+
+## Getting started
+
+1. Install dependencies:
 
    ```bash
    npm install
    ```
 
-2. Start the app
+2. Start the dev server:
 
    ```bash
    npx expo start
    ```
 
-In the output, you'll find options to open the app in a
+## Commands
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+| Command                 | Description                                        |
+| ----------------------- | -------------------------------------------------- |
+| `npm run start`         | Start the Expo dev server.                         |
+| `npm run android`       | Start the dev server targeting Android.            |
+| `npm run ios`           | Start the dev server targeting iOS.                |
+| `npm run web`           | Start the dev server targeting web.                |
+| `npm run lint`          | Run ESLint (via `expo lint`).                      |
+| `npm run typecheck`     | Run TypeScript type checking (`tsc --noEmit`).     |
+| `npm run format`        | Format all files with Prettier.                    |
+| `npm run format:check`  | Check formatting with Prettier without writing.    |
+| `npm run doctor`        | Run Expo Doctor checks.                            |
+| `npm test`              | Run Node unit and simulation tests (`tsx --test`). |
+| `npm run reset-project` | Reset the project to a fresh Expo template state.  |
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+Install packages with the Expo CLI so versions stay SDK-compatible:
 
 ```bash
-npm run reset-project
+npx expo install <package>
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+## Project structure
 
-### Other setup steps
+- `app.json` — Expo app configuration (name, slug, icon, plugins, experiments).
+- `package.json` — dependencies, dev dependencies, and npm scripts.
+- `tsconfig.json` — TypeScript configuration (strict mode, `@/*` path alias to `src/*`).
+- `eslint.config.js` — ESLint flat config (`eslint-config-expo/flat` + Prettier integration).
+- `.prettierrc` / `.prettierignore` — Prettier configuration and ignored paths.
+- `src/app/` — Expo Router routes only (every file there is a route).
+- `src/game/engine/` — pure TypeScript falling-block game engine and unit tests (no React Native/Expo dependencies).
+- `src/components/` — reusable UI components.
+- `src/hooks/`, `src/constants/` — shared hooks and constants.
+- `src/types/` — ambient TypeScript declarations (CSS modules).
+- `docs/` — architecture, roadmap, and development workflow documentation.
+- `assets/` — images and icons.
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+## Documentation
 
-## Learn more
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — architecture and layer responsibilities.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — planned phases.
+- [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) — commands, code style, and agent workflow.
 
-To learn more about developing your project with Expo, look at the following resources:
+## Agent instructions
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+All agents (OpenCode, ChatGPT, Google Antigravity, GitHub Copilot) must read and follow [AGENTS.md](AGENTS.md).

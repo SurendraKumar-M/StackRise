@@ -1,98 +1,113 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { GameBoard } from '@/game/components/game-board';
+import { GameControls } from '@/game/components/game-controls';
+import { GameHeader } from '@/game/components/game-header';
+import { GameOverlay } from '@/game/components/game-overlay';
+import { NextPreview } from '@/game/components/next-preview';
+import { StatsBar } from '@/game/components/stats-bar';
+import { useStackRiseGame } from '@/game/hooks/use-stack-rise-game';
+import { computeLayoutMetrics } from '@/game/ui/board-view-model';
+import { THEME } from '@/game/ui/theme';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
+export default function IndexScreen() {
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+
+  const {
+    phase,
+    gameState,
+    startNewGame,
+    pause,
+    resume,
+    restart,
+    moveLeft,
+    moveRight,
+    rotateClockwise,
+    softDrop,
+    hardDrop,
+  } = useStackRiseGame();
+
+  const metrics = computeLayoutMetrics({
+    windowWidth,
+    windowHeight,
+    insetTop: insets.top,
+    insetBottom: insets.bottom,
+  });
+
+  const previewWidth = windowWidth < 360 ? 74 : 88;
+  const isRunning = phase === 'running';
+
   return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
-  );
-}
+    <View
+      style={[
+        styles.screen,
+        {
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}>
+      <GameHeader phase={phase} onPause={pause} onResume={resume} />
+      <StatsBar score={gameState.score} level={gameState.level} lines={gameState.totalLines} />
 
-export default function HomeScreen() {
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
-
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
-
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
+      <View style={styles.playfieldArea}>
+        <View style={styles.playfieldRow}>
+          <GameBoard
+            board={gameState.board}
+            activePiece={gameState.activePiece}
+            cellSize={metrics.cellSize}
+            isInteractive={isRunning}
+            onMoveLeft={moveLeft}
+            onMoveRight={moveRight}
+            onRotate={rotateClockwise}
+            onSoftDrop={softDrop}
+            onHardDrop={hardDrop}
           />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
+          <NextPreview
+            nextQueue={gameState.nextQueue}
+            cellSize={metrics.previewCellSize}
+            width={previewWidth}
           />
-        </ThemedView>
+        </View>
+      </View>
 
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+      <GameControls
+        disabled={!isRunning}
+        onMoveLeft={moveLeft}
+        onMoveRight={moveRight}
+        onRotate={rotateClockwise}
+        onSoftDrop={softDrop}
+        onHardDrop={hardDrop}
+      />
+
+      <GameOverlay
+        phase={phase}
+        score={gameState.score}
+        level={gameState.level}
+        lines={gameState.totalLines}
+        onStart={startNewGame}
+        onResume={resume}
+        onRestart={restart}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  screen: {
     flex: 1,
+    backgroundColor: THEME.background,
+  },
+  playfieldArea: {
+    flex: 1,
+    alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  playfieldRow: {
     flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
+    alignItems: 'flex-start',
+    gap: 12,
   },
 });
