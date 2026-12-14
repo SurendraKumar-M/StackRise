@@ -1,4 +1,4 @@
-import { StyleSheet, View, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { GameBoard } from '@/game/components/game-board';
@@ -18,6 +18,9 @@ export default function IndexScreen() {
   const {
     phase,
     gameState,
+    isHydrating,
+    bestScore,
+    persistenceWarning,
     startNewGame,
     pause,
     resume,
@@ -36,7 +39,8 @@ export default function IndexScreen() {
     insetBottom: insets.bottom,
   });
 
-  const previewWidth = windowWidth < 360 ? 74 : 88;
+  const previewWidth = metrics.previewColumnWidthPx;
+  const isCompactLayout = metrics.layoutMode === 'compact';
   const isRunning = phase === 'running';
 
   return (
@@ -48,10 +52,22 @@ export default function IndexScreen() {
           paddingBottom: insets.bottom,
         },
       ]}>
-      <GameHeader phase={phase} onPause={pause} onResume={resume} />
-      <StatsBar score={gameState.score} level={gameState.level} lines={gameState.totalLines} />
+      <GameHeader phase={phase} compact={isCompactLayout} onPause={pause} onResume={resume} />
+      <StatsBar
+        score={gameState.score}
+        level={gameState.level}
+        lines={gameState.totalLines}
+        bestScore={bestScore}
+        compact={isCompactLayout}
+      />
 
-      <View style={styles.playfieldArea}>
+      {persistenceWarning !== null ? (
+        <Text accessible testID="persistence-warning" style={styles.persistenceWarning}>
+          {persistenceWarning}
+        </Text>
+      ) : null}
+
+      <View style={[styles.playfieldArea, isCompactLayout && styles.playfieldAreaCompact]}>
         <View style={styles.playfieldRow}>
           <GameBoard
             board={gameState.board}
@@ -74,6 +90,7 @@ export default function IndexScreen() {
 
       <GameControls
         disabled={!isRunning}
+        compact={isCompactLayout}
         onMoveLeft={moveLeft}
         onMoveRight={moveRight}
         onRotate={rotateClockwise}
@@ -81,15 +98,21 @@ export default function IndexScreen() {
         onHardDrop={hardDrop}
       />
 
-      <GameOverlay
-        phase={phase}
-        score={gameState.score}
-        level={gameState.level}
-        lines={gameState.totalLines}
-        onStart={startNewGame}
-        onResume={resume}
-        onRestart={restart}
-      />
+      {isHydrating ? (
+        <View style={styles.loadingOverlay} testID="hydration-loading">
+          <Text style={styles.loadingText}>LOADING SAVED GAME…</Text>
+        </View>
+      ) : (
+        <GameOverlay
+          phase={phase}
+          score={gameState.score}
+          level={gameState.level}
+          lines={gameState.totalLines}
+          onStart={startNewGame}
+          onResume={resume}
+          onRestart={restart}
+        />
+      )}
     </View>
   );
 }
@@ -104,6 +127,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 12,
+  },
+  playfieldAreaCompact: {
+    paddingVertical: 4,
+  },
+  persistenceWarning: {
+    color: THEME.danger,
+    fontSize: 12,
+    lineHeight: 16,
+    textAlign: 'center',
+    paddingHorizontal: 16,
+    paddingBottom: 4,
+  },
+  loadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: THEME.overlayBackdrop,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  loadingText: {
+    color: THEME.textPrimary,
+    fontSize: 14,
+    fontWeight: '800',
+    letterSpacing: 1.6,
   },
   playfieldRow: {
     flexDirection: 'row',

@@ -22,6 +22,7 @@ export interface GameControllerState {
 
 export type GameControllerAction =
   | { type: 'START' }
+  | { type: 'HYDRATE'; engine: GameState }
   | { type: 'PAUSE' }
   | { type: 'RESUME' }
   | { type: 'RESTART'; seed?: number }
@@ -85,6 +86,18 @@ export function gameControllerReducer(
         isReady: false,
         engine: state.engine.status === 'paused' ? startGame(state.engine) : state.engine,
       };
+    }
+    case 'HYDRATE': {
+      // Restored sessions apply only before the player has started a game;
+      // a late hydration must never replace an in-progress game. The
+      // restored engine is normalized to paused so gravity never resumes
+      // on its own after a restart of the app.
+      if (!state.isReady || action.engine.status === 'gameover') {
+        return state;
+      }
+      const normalized =
+        action.engine.status === 'running' ? pauseGame(action.engine) : action.engine;
+      return { isReady: false, engine: normalized };
     }
     case 'PAUSE': {
       if (state.isReady || state.engine.status !== 'running') {

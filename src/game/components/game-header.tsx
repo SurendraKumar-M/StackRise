@@ -5,19 +5,21 @@ import { THEME } from '@/game/ui/theme';
 
 interface GameHeaderProps {
   phase: GameUiPhase;
+  /** Short-viewport mode: smaller title and pause button (still a 44px touch target). */
+  compact?: boolean;
   onPause: () => void;
   onResume: () => void;
 }
 
-export function GameHeader({ phase, onPause, onResume }: GameHeaderProps) {
+export function GameHeader({ phase, compact = false, onPause, onResume }: GameHeaderProps) {
   const canTogglePause = phase === 'running' || phase === 'paused';
   const isPaused = phase === 'paused';
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, compact && styles.containerCompact]}>
       <View style={styles.brandBlock}>
-        <Text style={styles.title}>STACKRISE</Text>
-        <Text style={styles.subtitle}>ARCADE PUZZLE</Text>
+        <Text style={[styles.title, compact && styles.titleCompact]}>STACKRISE</Text>
+        <Text style={[styles.subtitle, compact && styles.subtitleCompact]}>ARCADE PUZZLE</Text>
       </View>
       <Pressable
         accessibilityRole="button"
@@ -28,6 +30,7 @@ export function GameHeader({ phase, onPause, onResume }: GameHeaderProps) {
         onPress={isPaused ? onResume : onPause}
         style={({ pressed }) => [
           styles.pauseButton,
+          compact && styles.pauseButtonCompact,
           !canTogglePause && styles.pauseButtonDisabled,
           pressed && canTogglePause && styles.pauseButtonPressed,
         ]}>
@@ -46,6 +49,20 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 6,
+  },
+  containerCompact: {
+    paddingVertical: 4,
+  },
+  titleCompact: {
+    fontSize: 17,
+  },
+  subtitleCompact: {
+    fontSize: 9,
+  },
+  pauseButtonCompact: {
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 10,
   },
   brandBlock: {
     gap: 1,

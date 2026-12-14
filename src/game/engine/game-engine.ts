@@ -35,6 +35,12 @@ function takeTypeFromBag(state: GameState): { type: TetrominoType; state: GameSt
 function refillPreviewQueue(state: GameState): GameState {
   let s = state;
   while (s.nextQueue.length < NEXT_PIECE_PREVIEW_COUNT) {
+    // Numeric safety: never mint a piece id past the safe-integer limit.
+    // Unreachable in legitimate play; fails safe to a consistent game-over
+    // state instead of producing an imprecise counter.
+    if (s.pieceCounter >= Number.MAX_SAFE_INTEGER) {
+      return { ...s, status: 'gameover', activePiece: null };
+    }
     const taken = takeTypeFromBag(s);
     const created = createPiece(taken.state, taken.type);
     s = { ...created.state, nextQueue: [...created.state.nextQueue, created.piece] };
@@ -65,6 +71,11 @@ export function createGame(seed: number = DEFAULT_SEED): GameState {
 export function spawnNextPiece(state: GameState): GameState {
   if (state.status === 'gameover') {
     return state.activePiece === null ? state : { ...state, activePiece: null };
+  }
+  // Numeric safety: the next spawn may mint a piece id; never exceed the
+  // safe-integer limit. Unreachable in legitimate play.
+  if (state.pieceCounter >= Number.MAX_SAFE_INTEGER) {
+    return { ...state, status: 'gameover', activePiece: null };
   }
   let s = state;
   let piece: ActivePiece;
@@ -101,9 +112,22 @@ export function lockActivePiece(state: GameState): GameState {
   let s: GameState = { ...state, board, activePiece: null };
   const lineIndices = findCompletedLines(s.board);
   if (lineIndices.length > 0) {
+    const linePoints = calculateLineScore(lineIndices.length) * s.level;
+    const nextScore = s.score + linePoints;
+    const nextTotalLines = s.totalLines + lineIndices.length;
+    // Numeric safety: never let a lock's scoring push score/total lines
+    // past the safe-integer limit. Fails safe to a consistent game-over
+    // state (piece locked, no line points applied) instead of corrupting
+    // counters. Unreachable in legitimate play.
+    if (
+      !Number.isSafeInteger(nextScore) ||
+      !Number.isSafeInteger(nextTotalLines) ||
+      nextScore > Number.MAX_SAFE_INTEGER
+    ) {
+      return { ...s, status: 'gameover', activePiece: null };
+    }
     s = { ...s, board: clearCompletedLines(s.board, lineIndices) };
-    const base = calculateLineScore(lineIndices.length);
-    s = { ...s, score: s.score + base * s.level, totalLines: s.totalLines + lineIndices.length };
+    s = { ...s, score: nextScore, totalLines: nextTotalLines };
     s = { ...s, level: updateLevel(s.totalLines) };
   }
   return spawnNextPiece(s);

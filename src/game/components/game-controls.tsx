@@ -5,6 +5,8 @@ import { THEME } from '@/game/ui/theme';
 
 interface GameControlsProps {
   disabled: boolean;
+  /** Short-viewport mode: shorter buttons (still 48px touch targets) and tighter spacing. */
+  compact?: boolean;
   onMoveLeft: () => void;
   onMoveRight: () => void;
   onRotate: () => void;
@@ -21,6 +23,7 @@ interface RepeatableButtonProps {
   repeat?: boolean;
   primary?: boolean;
   accent?: boolean;
+  compact?: boolean;
   onTrigger: () => void;
 }
 
@@ -36,6 +39,7 @@ function ControlButton({
   repeat = false,
   primary = false,
   accent = false,
+  compact = false,
   onTrigger,
 }: RepeatableButtonProps) {
   const delayRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -92,13 +96,19 @@ function ControlButton({
       onPress={handlePress}
       style={({ pressed }) => [
         styles.button,
+        compact && styles.buttonCompact,
         primary && styles.primaryButton,
         accent && styles.accentButton,
         disabled && styles.buttonDisabled,
         pressed && !disabled && styles.buttonPressed,
       ]}>
       <Text
-        style={[styles.buttonLabel, primary && styles.primaryLabel, accent && styles.accentLabel]}>
+        style={[
+          styles.buttonLabel,
+          compact && styles.buttonLabelCompact,
+          primary && styles.primaryLabel,
+          accent && styles.accentLabel,
+        ]}>
         {label}
       </Text>
       {sublabel ? (
@@ -110,6 +120,7 @@ function ControlButton({
 
 export function GameControls({
   disabled,
+  compact = false,
   onMoveLeft,
   onMoveRight,
   onRotate,
@@ -117,7 +128,7 @@ export function GameControls({
   onHardDrop,
 }: GameControlsProps) {
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, compact && styles.containerCompact]}>
       <View style={styles.row}>
         <ControlButton
           label="◀"
@@ -125,6 +136,7 @@ export function GameControls({
           accessibilityLabel="Move left"
           testID="control-left"
           disabled={disabled}
+          compact={compact}
           repeat
           onTrigger={onMoveLeft}
         />
@@ -134,6 +146,7 @@ export function GameControls({
           accessibilityLabel="Soft drop"
           testID="control-soft-drop"
           disabled={disabled}
+          compact={compact}
           repeat
           onTrigger={onSoftDrop}
         />
@@ -143,6 +156,7 @@ export function GameControls({
           accessibilityLabel="Move right"
           testID="control-right"
           disabled={disabled}
+          compact={compact}
           repeat
           onTrigger={onMoveRight}
         />
@@ -154,6 +168,7 @@ export function GameControls({
           accessibilityLabel="Rotate clockwise"
           testID="control-rotate"
           disabled={disabled}
+          compact={compact}
           accent
           onTrigger={onRotate}
         />
@@ -163,6 +178,7 @@ export function GameControls({
           accessibilityLabel="Hard drop"
           testID="control-hard-drop"
           disabled={disabled}
+          compact={compact}
           primary
           onTrigger={onHardDrop}
         />
@@ -177,6 +193,17 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingBottom: 6,
     gap: 8,
+  },
+  containerCompact: {
+    paddingTop: 6,
+    paddingBottom: 4,
+    gap: 6,
+  },
+  buttonCompact: {
+    minHeight: 48,
+  },
+  buttonLabelCompact: {
+    fontSize: 16,
   },
   row: {
     flexDirection: 'row',

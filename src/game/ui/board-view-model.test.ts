@@ -33,17 +33,86 @@ test('buildPreviewMatrix creates a non-empty compact matrix with 4 filled cells 
   }
 });
 
-test('computeLayoutMetrics fits small and standard Android viewports without overflow', () => {
+test('computeLayoutMetrics preserves the 10x20 board and fits every required viewport', () => {
+  // Expected cell sizes are derived from the space left after insets and the
+  // reserved chrome of the selected layout mode (see board-view-model.ts):
+  // - 320x480: 456 available, compact (224 reserved) -> 226/20 = 11px cells
+  // - 320x568: 544 available, compact (224 reserved) -> 314/20 = 15px cells
+  // - 360x640: 600 available, regular (256 reserved) -> 338/20 = 16px cells
+  // - 412x915: 847 available, regular (256 reserved), width-bound -> 28px cells
   const viewports = [
-    { windowWidth: 320, windowHeight: 568, insetTop: 24, insetBottom: 0 },
-    { windowWidth: 360, windowHeight: 640, insetTop: 24, insetBottom: 16 },
-    { windowWidth: 412, windowHeight: 915, insetTop: 44, insetBottom: 24 },
+    {
+      windowWidth: 320,
+      windowHeight: 480,
+      insetTop: 24,
+      insetBottom: 0,
+      layoutMode: 'compact' as const,
+      cellSize: 11,
+    },
+    {
+      windowWidth: 320,
+      windowHeight: 568,
+      insetTop: 24,
+      insetBottom: 0,
+      layoutMode: 'compact' as const,
+      cellSize: 15,
+    },
+    {
+      windowWidth: 360,
+      windowHeight: 640,
+      insetTop: 24,
+      insetBottom: 16,
+      layoutMode: 'regular' as const,
+      cellSize: 16,
+    },
+    {
+      windowWidth: 412,
+      windowHeight: 915,
+      insetTop: 44,
+      insetBottom: 24,
+      layoutMode: 'regular' as const,
+      cellSize: 28,
+    },
   ];
 
   for (const vp of viewports) {
     const metrics = computeLayoutMetrics(vp);
-    assert.ok(metrics.cellSize >= 12);
-    assert.ok(metrics.boardWidthPx < vp.windowWidth);
-    assert.ok(metrics.boardHeightPx < vp.windowHeight - vp.insetTop - vp.insetBottom);
+    const availableHeight = vp.windowHeight - vp.insetTop - vp.insetBottom;
+
+    assert.equal(metrics.layoutMode, vp.layoutMode, `${vp.windowWidth}x${vp.windowHeight} mode`);
+    assert.equal(metrics.cellSize, vp.cellSize, `${vp.windowWidth}x${vp.windowHeight} cell`);
+    // The 10-column x 20-visible-row board is preserved at every size.
+    assert.equal(metrics.boardWidthPx, metrics.cellSize * BOARD_WIDTH);
+    assert.equal(metrics.boardHeightPx, metrics.cellSize * VISIBLE_ROWS);
+    // The board plus its border and the reserved fixed chrome fits inside
+    // the safe-area height; no minimum height may exceed the available space.
+    assert.ok(metrics.boardHeightPx <= metrics.availableBoardHeightPx);
+    assert.ok(
+      metrics.boardHeightPx + metrics.reservedVerticalChromePx + 6 <= availableHeight,
+      `${vp.windowWidth}x${vp.windowHeight} vertical fit`
+    );
+    // Horizontally, board + playfield padding, gap, preview column, and
+    // border fit inside the window width.
+    assert.ok(metrics.boardWidthPx <= metrics.availableBoardWidthPx);
+    assert.ok(
+      metrics.boardWidthPx + 24 + 12 + metrics.previewColumnWidthPx + 6 <= vp.windowWidth,
+      `${vp.windowWidth}x${vp.windowHeight} horizontal fit`
+    );
+    // Preview pieces (widest is 4 cells + 1px gaps) fit their column padding.
+    assert.ok(4 * metrics.previewCellSize + 3 <= metrics.previewColumnWidthPx - 16);
   }
+});
+
+test('computeLayoutMetrics does not enforce the old 240px board or 12px cell floors on 320x480', () => {
+  const metrics = computeLayoutMetrics({
+    windowWidth: 320,
+    windowHeight: 480,
+    insetTop: 24,
+    insetBottom: 0,
+  });
+  // The previous Math.max(240, ...) height floor and Math.max(12, ...) cell
+  // floor would overflow this viewport; the board must shrink instead,
+  // while staying at a usable cell size.
+  assert.ok(metrics.boardHeightPx < 240);
+  assert.ok(metrics.cellSize >= 10);
 });

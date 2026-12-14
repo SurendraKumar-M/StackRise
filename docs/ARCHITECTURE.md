@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the architecture of the StackRise falling-block game. Phase 0 (foundation) and Phase 1 (pure TypeScript game engine in `src/game/engine/`) are implemented; Phases 2–6 remain planned.
+This document describes the architecture of the StackRise falling-block game. Phase 0 (foundation), Phase 1 (pure TypeScript game engine in `src/game/engine/`), Phase 2 (gameplay UI), and Phase 3 (local persistence in `src/game/persistence/`) are implemented; Phases 4–6 remain planned.
 
 ## Overview
 
@@ -18,7 +18,7 @@ The architecture is deliberately split into layers so that the game logic runs a
 - No gameplay UI implementation in Phase 1.
 - No backend.
 - No advertising integration.
-- No native folder modifications unless required and approved (the project uses Continuous Native Generation; `ios/` and `android/` do not exist).
+- No manual native folder modifications (the project uses Continuous Native Generation; generated `android/`/`ios/` folders are gitignored build output, never hand-edited).
 - No duplicate or unnecessary dependencies. Install packages with `npx expo install <package>` so versions stay SDK-compatible.
 
 ## Layer overview
@@ -28,7 +28,7 @@ The architecture is deliberately split into layers so that the game logic runs a
 | Game engine         | Pure TypeScript game logic: board, pieces, gravity, movement, rotation, collision, locking, line clears, scoring, levels, random bag, game over | `src/game/engine/`                     | None (framework-agnostic)                                |
 | Game controller     | React hook that owns the engine loop, input dispatch, and state updates for the UI                                                              | `src/game/` or `src/state/`            | Game engine, React                                       |
 | UI                  | Expo Router screens and components that render the board, the active piece, the HUD, and input handling                                         | `src/app/`, `src/components/`          | Game controller, React Native, Expo Router               |
-| Persistence         | Save and restore game progress (scores, settings) using `expo-sqlite`                                                                           | `src/storage/`                         | `expo-sqlite` (phase 3)                                  |
+| Persistence         | Save and restore the exact unfinished game, player statistics, and settings using `expo-sqlite`                                                 | `src/game/persistence/`                | Game engine types, `expo-sqlite` (phase 3)               |
 | Presentation polish | Animations, audio, haptics, and visual effects                                                                                                  | `src/components/`, `src/hooks/`        | Reanimated, expo-haptics, expo-audio (phase 4)           |
 | Ads                 | Rewarded advertisement integration                                                                                                              | `src/ads/` or config plugins (phase 5) | Native ad SDK via Expo config plugin / development build |
 
@@ -101,15 +101,59 @@ The game screen renders:
 
 The board should render from engine state (a cell grid), not by manually animating piece positions.
 
-## Layer 4: Persistence (phase 3)
+## Layer 4: Persistence (implemented, phase 3)
 
-Use `expo-sqlite` (recommended version ~58.0.18 for SDK 58; install with `npx expo install expo-sqlite`). Store:
+Local persistence uses `expo-sqlite` (~58.0.19 for SDK 58, installed with `npx expo install expo-sqlite`) in a single database file, `stackrise.db`, opened lazily through `openDatabaseAsync` behind a small structural `SqlDatabase` interface (`src/game/persistence/database.ts`). The pure game engine has no SQLite, React, or timer imports; persistence depends on engine types only. Native module present means the development build must be rebuilt after installation (`npx expo run:android`).
 
-- High scores.
-- Settings (if any).
-- Current level/score/line counters for resume.
+Modules (`src/game/persistence/`):
 
-Use migrations (`PRAGMA user_version` or a migration table) rather than schema changes without versioning. The database is created lazily and accessed through `SQLiteProvider`/`useSQLiteContext()` or `openDatabaseAsync()`.
+- `database.ts` — concurrent-safe singleton open (`getStackRiseDatabase`), WAL journal mode, migration run on open; a failed open clears the cache so later callers can retry. All multi-statement writes use SDK 58 exclusive transactions (`withExclusiveTransactionAsync` on a separate connection, threading the provided `txn` handle through repository calls), so concurrent single-statement writers on the main connection (e.g. settings upserts) can never join, interleave with, or roll back alongside session/statistics transactions. The session store's serialized queue provides the application-level ordering on top of that isolation.
+- `lazy-store.ts` — retryable lazy store loader used by the hook: concurrent callers share one open attempt, success is cached, and failure clears the in-flight promise so a later game transition retries initialization instead of leaving storage permanently unavailable.
+- `schema.ts` — table DDL for schema version 1.
+- `migrations.ts` — versioned migrations via `PRAGMA user_version` (currently version 1); idempotent, transactional, and refuses databases newer than the build supports.
+- `game-snapshot.ts` — the versioned snapshot contract (pure TypeScript, no I/O).
+- `game-repository.ts` / `stats-repository.ts` / `settings-repository.ts` — parameterized-SQL row access for the three tables.
+- `autosave-queue.ts` — serialized write queue with newest-save coalescing (see Autosave below).
+- `session-store.ts` — orchestrates hydration loads, autosaves, new-game starts, and game-over finalization; owns the accounted-lines counter.
+- `node-sqlite-adapter.ts` — test-only adapter over Node's built-in `node:sqlite` so repository/migration/transaction tests execute real SQL under `tsx --test` without the native module.
+
+### Schema (version 1)
+
+- `game_session` — singleton row (`id = 1`): `snapshot_version`, `snapshot_json`, `accounted_lines` (lifetime-stat lines already credited for this session), `saved_at`. At most one unfinished game exists.
+- `player_stats` — singleton row: `high_score`, `best_level`, `lifetime_lines`, `games_played`, `updated_at`.
+- `app_settings` — `key` primary key, `value_json`, `updated_at`. Storage foundation only; no settings UI exists yet (sound/haptics are Phase 4), and no settings are read by gameplay yet.
+
+### Snapshot contract
+
+`PersistedGameSnapshotV1` is `{ snapshotVersion: 1, savedAt, gameState }`, serialized as JSON. `gameState` is the complete engine `GameState` — board (22x10 locked cells), active piece (id/type/rotation/origin), 3-piece preview queue, remaining bag, RNG seed and live RNG state, score, level, total lines, status, and piece counter — so future piece generation after a restore is deterministic and identical to uninterrupted play (covered by a dedicated continuation test).
+
+Deserialization never casts parsed JSON. `parseGameSnapshot` rebuilds the state field by field and enforces engine invariants: board dimensions and cell coordinates, valid piece types/rotations, placeable active piece, preview queue shape (fresh pieces at spawn origins), distinct bag entries, uint32 RNG state, level consistent with total lines, and status/active-piece consistency. All counters, scores, ids, coordinates, and timestamps must additionally be **safe integers** (`Number.isSafeInteger`) with one-transition arithmetic headroom derived from the engine's actual arithmetic (piece-counter and line-count reserves; score bounded by `MAX_SAFE_INTEGER − 800·level − 44`, the most one lock can add at the state's pinned level), so no valid restored state can overflow on the next legal transition. The engine itself also guards its scoring/spawn arithmetic (`hardDrop`/`softDrop` refuse out-of-range points, `lockActivePiece` fails safe to a consistent game-over state instead of applying overflowing line points, spawn paths never mint ids past the limit), so unsafe values cannot be produced live either; ordinary scoring is unchanged. RNG fields keep their uint32 range checks. Rebuilt objects are fresh; the parsed input is never mutated or retained. A `gameover` snapshot is not a resumable session and is treated as unusable at load time. The session row's own metadata is validated against the parsed snapshot at load: `snapshot_version` must match the snapshot version, and `accounted_lines` must be a safe nonnegative integer not exceeding the snapshot's total lines — inconsistent metadata quarantines the session like a corrupt snapshot (statistics preserved).
+
+### Hydration and restore
+
+On startup the hook initializes the database (through the retryable lazy loader), runs migrations, loads stats and any saved session, and validates the snapshot. A valid snapshot is dispatched through the controller's `HYDRATE` action **before** hydration is marked complete, which also gates all autosaves — the initial default state can never overwrite a saved game, and Start/Restart are ignored while hydration is pending (the screen shows a loading overlay meanwhile). Restored games are normalized to paused (`HYDRATE` pauses a saved running state), so gravity never resumes from elapsed wall-clock time; the existing paused overlay offers Resume (same piece, same board) or Restart (fresh game replacing the session). If initialization fails, the game remains playable and later transitions retry opening/initializing storage rather than leaving persistence permanently disabled.
+
+### Autosave
+
+After every accepted engine transition (gravity tick, move, rotate, soft/hard drop, pause, and background-triggered pause), the hook's autosave effect hands the new engine state to the session store. Writes are serialized through `AutosaveQueue`: operations run in submission order, and snapshot saves coalesce so only the newest scheduled save executes — an older pending save can never overwrite a newer snapshot. Gameplay never blocks on a write. On AppState backgrounding, the existing lifecycle pause dispatches first, then a deferred `flush()` waits for the write queue to drain before the process can be suspended.
+
+Each save runs in one exclusive SQLite transaction: credit progress (high score / best level maxima, lifetime lines by delta against the session's `accounted_lines` **read authoritatively from the persisted row inside that transaction**, never from a per-instance cache — so concurrent store instances cannot credit the same lines twice) and upsert the session snapshot with the new accounted count. A save whose snapshot is older than the persisted row (or from a different session epoch) is refused rather than regressing accounting or resurrecting a finalized session. The in-memory accounted counter advances only after commit, so a failed save retries the same delta later — lines are never lost or double-counted. Save failures surface as a non-blocking warning banner; the in-memory game stays playable on the last known good snapshot. New-game starts and game-over finalization follow the same rule at the hook level: pending/finalized state advances only after the store confirms success, failures keep the operation pending with a bounded retry — so a failed start never loses its `games_played` increment or the replaced session's credit, and a failed finalize never loses final credits (each attempt is one atomic exclusive transaction). A start generation counter plus the pure `resolveStartCompletion` helper (`src/game/persistence/start-reconciliation.ts`) reconcile transitions accepted while a start is in flight: save the latest accepted state on completion, retry the start when a newer start/restart superseded it, and resolve start accounting before finalizing a game that ended during the flight. A new game's line accounting starts at 0 in `startNewGame` (its lines credit via later save/finalize deltas, including for a game that ended while storage was recovering). Restart captures the superseded game whenever one was actually started (independent of persisted-session state, so progress made while storage was unavailable is still credited), and an owed-games counter ensures every genuinely started game increments `games_played` exactly once even when several starts queue up before storage recovers. On backgrounding, the hook synchronously computes the exact paused engine state (`getEngineToPersistOnBackground`, mirroring the reducer's PAUSE guard), enqueues that snapshot, and only then flushes the queue — ordering does not depend on React passive-effect or timer timing. The controller ref backing that computation is updated synchronously by a tracked dispatch wrapper (pure reducer applied at dispatch time), never by render mutation or a passive effect.
+
+### Statistics integrity
+
+- `games_played` increments exactly once per genuinely new game (first Start or Restart), inside the same transaction that credits any replaced session and writes the new session. Resume/restore never increments it.
+- `high_score` and `best_level` are monotonic maxima, updated on every save.
+- `lifetime_lines` grows by `current totalLines - accounted_lines` per transaction; repeated saves of unchanged progress credit zero.
+- Game over finalizes atomically: remaining delta (against the transactionally read `accounted_lines`) + maxima are credited and the session row is deleted in one transaction. Finalization is idempotent and supersede-safe (no row, or a row from a different session epoch, is a no-op). Statistics survive session clearing, restart, and game over.
+- The persistent best score is shown in the HUD as a BEST stat (existing responsive layout unchanged; stat cards share one row).
+
+### Recovery behavior
+
+Corrupt, unsupported-version, or gameover snapshots are quarantined at load: only the invalid session row is deleted, player statistics are preserved, a restrained warning is shown, and the game starts at the existing Ready screen. Database open/migration failures are caught the same way (playable fresh game, warning shown, autosave attempts keep failing non-blockingly and retry on later transitions). Initialization failure never crashes the app.
+
+### Testing
+
+Snapshot round-trip and rejection tests, SQL repository/migration/transaction tests against real SQLite (`node:sqlite` adapter), autosave-queue ordering/coalescing/failure tests, session-store accounting tests (exactly-once games/lines, monotonic maxima, rollback, retry), controller `HYDRATE` tests, and a deterministic-continuation test (identical action sequences on original vs restored states produce identical futures) all run under the existing `tsx --test` suite with no native-module dependency.
 
 ## Layer 5: Presentation polish (phase 4)
 
@@ -134,7 +178,7 @@ Only add dependencies via `npx expo install <package>`. Do not add duplicate or 
 - Non-route code lives outside `src/app/`.
 - ESLint (flat config) and Prettier enforce style; run `npm run format` before committing.
 
-## Current (phase 1) layout
+## Current layout (phase 3)
 
 ```
 app.json
@@ -144,14 +188,21 @@ eslint.config.js
 .prettierrc
 .prettierignore
 src/
-  app/          # Expo Router routes (template)
+  app/          # Expo Router routes (game screen)
   game/
-    engine/     # Pure TypeScript game engine + unit & simulation tests
+    engine/       # Pure TypeScript game engine + unit & simulation tests
+    persistence/  # expo-sqlite schema, migrations, snapshot, repositories, session store + tests
+    hooks/        # Game controller reducer + React hook (gravity, lifecycle, persistence wiring)
+    components/   # Board, HUD, controls, overlays
+    ui/           # Board view-model, layout metrics, theme
   components/   # template components
   hooks/
   constants/
   types/        # ambient declarations (CSS modules)
 docs/
+verification/
+  phase-2/      # Phase 2 device/emulator evidence
+  phase-3/      # Phase 3 persistence acceptance evidence
 README.md
 AGENTS.md
 ```

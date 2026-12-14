@@ -62,3 +62,43 @@ test('gameover blocks actions and restart resets score, level, lines, board, and
   assert.equal(restarted.engine.nextQueue.length, 3);
   assert.ok(restarted.engine.activePiece);
 });
+
+test('HYDRATE restores a saved running game as paused with identical progress', () => {
+  let saved = gameControllerReducer(createInitialControllerState(42), { type: 'START' });
+  saved = gameControllerReducer(saved, { type: 'TICK_GRAVITY' });
+  saved = gameControllerReducer(saved, { type: 'MOVE_RIGHT' });
+  assert.equal(getGamePhase(saved), 'running');
+
+  const fresh = createInitialControllerState(7);
+  const hydrated = gameControllerReducer(fresh, { type: 'HYDRATE', engine: saved.engine });
+
+  assert.equal(getGamePhase(hydrated), 'paused');
+  assert.equal(hydrated.engine.status, 'paused');
+  assert.deepEqual(hydrated.engine.board, saved.engine.board);
+  assert.deepEqual(hydrated.engine.activePiece, saved.engine.activePiece);
+  assert.deepEqual(hydrated.engine.nextQueue, saved.engine.nextQueue);
+  assert.deepEqual(hydrated.engine.remainingBag, saved.engine.remainingBag);
+  assert.deepEqual(hydrated.engine.rng, saved.engine.rng);
+  assert.equal(hydrated.engine.score, saved.engine.score);
+  assert.equal(hydrated.engine.totalLines, saved.engine.totalLines);
+  assert.equal(hydrated.engine.pieceCounter, saved.engine.pieceCounter);
+
+  // Gravity stays off until an explicit RESUME, which keeps the same piece.
+  assert.equal(gameControllerReducer(hydrated, { type: 'TICK_GRAVITY' }), hydrated);
+  const resumed = gameControllerReducer(hydrated, { type: 'RESUME' });
+  assert.equal(getGamePhase(resumed), 'running');
+  assert.deepEqual(resumed.engine.activePiece, saved.engine.activePiece);
+});
+
+test('HYDRATE is ignored after play has started and for gameover engines', () => {
+  const started = gameControllerReducer(createInitialControllerState(42), { type: 'START' });
+  const other = gameControllerReducer(createInitialControllerState(9), { type: 'START' });
+  assert.equal(gameControllerReducer(started, { type: 'HYDRATE', engine: other.engine }), started);
+
+  let gameover = gameControllerReducer(createInitialControllerState(99), { type: 'START' });
+  for (let i = 0; i < 60 && getGamePhase(gameover) !== 'gameover'; i += 1) {
+    gameover = gameControllerReducer(gameover, { type: 'HARD_DROP' });
+  }
+  const fresh = createInitialControllerState(3);
+  assert.equal(gameControllerReducer(fresh, { type: 'HYDRATE', engine: gameover.engine }), fresh);
+});

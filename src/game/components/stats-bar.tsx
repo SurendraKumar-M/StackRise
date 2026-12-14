@@ -6,25 +6,47 @@ interface StatsBarProps {
   score: number;
   level: number;
   lines: number;
+  /** Persistent best score; the BEST card is shown only when provided. */
+  bestScore?: number;
+  /** Short-viewport mode: tighter cards and smaller values. */
+  compact?: boolean;
 }
 
-function StatItem({ label, value, testID }: { label: string; value: number; testID: string }) {
+function StatItem({
+  label,
+  value,
+  testID,
+  compact = false,
+}: {
+  label: string;
+  value: number;
+  testID: string;
+  compact?: boolean;
+}) {
   return (
-    <View style={styles.card}>
-      <Text style={styles.label}>{label}</Text>
-      <Text selectable testID={testID} style={styles.value}>
+    <View style={[styles.card, compact && styles.cardCompact]}>
+      <Text style={[styles.label, compact && styles.labelCompact]}>{label}</Text>
+      <Text selectable testID={testID} style={[styles.value, compact && styles.valueCompact]}>
         {value.toLocaleString()}
       </Text>
     </View>
   );
 }
 
-export function StatsBar({ score, level, lines }: StatsBarProps) {
+export function StatsBar({ score, level, lines, bestScore, compact = false }: StatsBarProps) {
   return (
-    <View style={styles.container}>
-      <StatItem label="SCORE" value={score} testID="stat-score" />
-      <StatItem label="LEVEL" value={level} testID="stat-level" />
-      <StatItem label="LINES" value={lines} testID="stat-lines" />
+    <View style={[styles.container, compact && styles.containerCompact]}>
+      <StatItem label="SCORE" value={score} testID="stat-score" compact={compact} />
+      <StatItem label="LEVEL" value={level} testID="stat-level" compact={compact} />
+      <StatItem label="LINES" value={lines} testID="stat-lines" compact={compact} />
+      {bestScore !== undefined ? (
+        <StatItem
+          label="BEST"
+          value={Math.max(bestScore, score)}
+          testID="stat-best"
+          compact={compact}
+        />
+      ) : null}
     </View>
   );
 }
@@ -35,6 +57,18 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 16,
     paddingBottom: 8,
+  },
+  containerCompact: {
+    paddingBottom: 4,
+  },
+  cardCompact: {
+    paddingVertical: 4,
+  },
+  labelCompact: {
+    fontSize: 9,
+  },
+  valueCompact: {
+    fontSize: 15,
   },
   card: {
     flex: 1,

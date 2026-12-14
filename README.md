@@ -2,7 +2,7 @@
 
 StackRise is a single-player falling-block puzzle game built with Expo (SDK 58) and Expo Router.
 
-> **Phase 1 complete:** The pure TypeScript falling-block game engine (`src/game/engine/`) is implemented and verified. Gameplay UI and controller (Phase 2) are not implemented yet.
+> **Phase 3 complete:** The pure TypeScript falling-block game engine (`src/game/engine/`), the gameplay UI and controller (Phase 2, `src/app/index.tsx` + `src/game/hooks/`), and local SQLite persistence (Phase 3, `src/game/persistence/`) are implemented and verified. The exact unfinished game — including deterministic future pieces — is restored after the app is closed or restarted; player statistics persist across games.
 
 ## Implemented engine (Phase 1)
 

@@ -62,10 +62,16 @@ export function softDrop(state: GameState): EngineActionResult {
   if (!canPlacePiece(state.board, getPieceCells(candidate))) {
     return blockedResult(state);
   }
+  const nextScore = state.score + calculateDropScore(1, SOFT_DROP_POINTS_PER_CELL);
+  // Numeric safety: refuse a drop point that would leave the safe-integer
+  // range; the piece simply does not move. Unreachable in legitimate play.
+  if (!Number.isSafeInteger(nextScore)) {
+    return blockedResult(state);
+  }
   const newState: GameState = {
     ...state,
     activePiece: candidate,
-    score: state.score + calculateDropScore(1, SOFT_DROP_POINTS_PER_CELL),
+    score: nextScore,
   };
   return { ok: true, state: newState };
 }
@@ -86,10 +92,18 @@ export function hardDrop(state: GameState): EngineActionResult {
     }
     distance += 1;
   }
+  const nextScore = state.score + calculateDropScore(distance, HARD_DROP_POINTS_PER_CELL);
+  // Numeric safety: refuse a hard drop whose points would leave the
+  // safe-integer range; gravity locking remains available and the lock
+  // guard in lockActivePiece handles line-clear scoring. Unreachable in
+  // legitimate play.
+  if (!Number.isSafeInteger(nextScore)) {
+    return blockedResult(state);
+  }
   const newState: GameState = {
     ...state,
     activePiece: { ...piece, origin: { x: piece.origin.x, y: piece.origin.y + distance } },
-    score: state.score + calculateDropScore(distance, HARD_DROP_POINTS_PER_CELL),
+    score: nextScore,
   };
   return { ok: true, state: lockActivePiece(newState) };
 }

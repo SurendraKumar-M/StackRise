@@ -51,6 +51,12 @@ export function GameBoard({
   const stepThreshold = Math.max(18, Math.round(cellSize * 0.85));
   const flickThresholdY = Math.max(28, Math.round(cellSize * 1.5));
 
+  // runOnJS(true) is deliberate: this pan only dispatches discrete engine
+  // steps (move/soft/hard drop) when a threshold is crossed, and those steps
+  // render through React state either way. Moving recognition to a worklet
+  // would still bridge every step to JS, so it would add shared-value
+  // tracker complexity without removing the per-step bridge or render cost.
+  // Revisit only if a continuous, finger-following animation is added.
   const panGesture = useMemo(() => {
     const tracker: {
       axis: 'x' | 'y' | null;
