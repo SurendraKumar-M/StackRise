@@ -203,68 +203,143 @@ test('snapshot validation rejects unsafe integers in counters and timestamps', (
   assert.equal(parseGameSnapshot(unsafeLines).ok, false);
 });
 
-test('snapshot validation enforces arithmetic headroom at safe-integer boundaries', () => {
+test('snapshot validation accepts values up to MAX_SAFE_INTEGER and rejects unsafe integers', () => {
   const MAX = Number.MAX_SAFE_INTEGER;
 
-  const counterAtLimit = mutatedSnapshotJson((draft) => {
-    (draft.gameState as { pieceCounter: number }).pieceCounter = MAX - 8;
-  });
-  assert.equal(parseGameSnapshot(counterAtLimit).ok, true);
-
-  for (const counter of [MAX - 7, MAX]) {
-    const counterOverLimit = mutatedSnapshotJson((draft) => {
+  for (const counter of [MAX - 8, MAX - 7, MAX]) {
+    const counterValid = mutatedSnapshotJson((draft) => {
       (draft.gameState as { pieceCounter: number }).pieceCounter = counter;
     });
-    assert.equal(parseGameSnapshot(counterOverLimit).ok, false, `pieceCounter=${counter}`);
+    assert.equal(parseGameSnapshot(counterValid).ok, true, `pieceCounter=${counter}`);
   }
 
-  // Level 1 (no lines): max one-lock gain is 800 (Tetris) + 44 drop points.
-  const scoreAtLimit = mutatedSnapshotJson((draft) => {
-    const gameState = draft.gameState as { score: number; totalLines: number; level: number };
-    gameState.totalLines = 0;
-    gameState.level = 1;
-    gameState.score = MAX - 844;
+  const counterUnsafe = mutatedSnapshotJson((draft) => {
+    (draft.gameState as { pieceCounter: number }).pieceCounter = MAX + 1;
   });
-  assert.equal(parseGameSnapshot(scoreAtLimit).ok, true);
+  assert.equal(parseGameSnapshot(counterUnsafe).ok, false);
 
-  const scoreOverLimit = mutatedSnapshotJson((draft) => {
+  for (const score of [MAX - 844, MAX - 28, MAX]) {
+    const scoreValid = mutatedSnapshotJson((draft) => {
+      const gameState = draft.gameState as { score: number; totalLines: number; level: number };
+      gameState.totalLines = 13;
+      gameState.level = 2;
+      gameState.score = score;
+    });
+    assert.equal(parseGameSnapshot(scoreValid).ok, true, `score=${score}`);
+  }
+
+  const scoreUnsafe = mutatedSnapshotJson((draft) => {
     const gameState = draft.gameState as { score: number; totalLines: number; level: number };
-    gameState.totalLines = 0;
-    gameState.level = 1;
-    gameState.score = MAX - 843;
+    gameState.totalLines = 13;
+    gameState.level = 2;
+    gameState.score = MAX + 1;
   });
-  assert.equal(parseGameSnapshot(scoreOverLimit).ok, false);
+  assert.equal(parseGameSnapshot(scoreUnsafe).ok, false);
 
-  const linesNearLimit = mutatedSnapshotJson((draft) => {
+  const linesAtLimit = mutatedSnapshotJson((draft) => {
     const gameState = draft.gameState as { totalLines: number; level: number };
-    gameState.totalLines = MAX - 4;
-    gameState.level = 1 + Math.floor((MAX - 4) / 10);
+    gameState.totalLines = MAX;
+    gameState.level = 1 + Math.floor(MAX / 10);
   });
-  assert.equal(parseGameSnapshot(linesNearLimit).ok, false);
+  assert.equal(parseGameSnapshot(linesAtLimit).ok, true);
 });
 
-test('restored boundary states stay safe after legal transitions', () => {
-  const restored = parseGameSnapshot(
-    mutatedSnapshotJson((draft) => {
-      (draft.gameState as { pieceCounter: number }).pieceCounter = Number.MAX_SAFE_INTEGER - 8;
-    })
-  );
-  assert.equal(restored.ok, true);
-  if (!restored.ok) return;
-
-  let state = restored.snapshot.gameState;
-  for (let i = 0; i < 2; i += 1) {
-    state = hardDrop(state).state;
-    // One legal transition from a valid restored state can never make a
-    // counter unsafe.
-    assert.equal(Number.isSafeInteger(state.pieceCounter), true);
-    assert.equal(Number.isSafeInteger(state.score), true);
+test('legal level-up from MAX_SAFE_INTEGER - 864 (level 1, 9 lines) produces snapshot-valid state and guards subsequent drops', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const base = createGame(7);
+  let board = base.board;
+  for (const y of [18, 19, 20, 21]) {
+    for (let x = 0; x < 9; x += 1) {
+      board[y][x] = { x, y };
+    }
   }
-  // Note: the boundary state itself now exceeds the validation headroom
-  // reserve, so a snapshot taken from it would be quarantined at next load
-  // (statistics preserved). Values within 8 of MAX_SAFE_INTEGER are
-  // unreachable in legitimate play (one spawn per lock transition keeps
-  // increments at +1 per lock from any validated state).
+  const verticalI: ActivePiece = { id: 999001, type: 'I', rotation: 1, origin: { x: 7, y: 0 } };
+  const preTetris: GameState = {
+    ...base,
+    board,
+    activePiece: verticalI,
+    score: MAX - 864,
+    totalLines: 9,
+    level: 1,
+    status: 'running',
+  };
+
+  // Tetris clear + 18-cell drop (+36 + 800 = +836) levels up to level 2 at MAX - 28.
+  const afterTetris = hardDrop(preTetris);
+  assert.equal(afterTetris.ok, true);
+  assert.equal(afterTetris.state.score, MAX - 28);
+  assert.equal(afterTetris.state.level, 2);
+  assert.equal(afterTetris.state.totalLines, 13);
+  assert.equal(afterTetris.state.status, 'running');
+
+  const json = serializeGameSnapshot(afterTetris.state, 1700000000000);
+  const parsed = parseGameSnapshot(json);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.snapshot.gameState.score, MAX - 28);
+  assert.equal(parsed.snapshot.gameState.level, 2);
+  assert.equal(parsed.snapshot.gameState.totalLines, 13);
+
+  // Subsequent drop behavior on the restored state:
+  // 1) An 18-cell hardDrop (+36) would exceed MAX_SAFE_INTEGER, so it is refused.
+  const restoredWithTallWell: GameState = {
+    ...parsed.snapshot.gameState,
+    activePiece: { id: 999002, type: 'I', rotation: 1, origin: { x: 7, y: 0 } },
+  };
+  const refusedHardDrop = hardDrop(restoredWithTallWell);
+  assert.equal(refusedHardDrop.ok, false);
+  assert.equal(refusedHardDrop.state, restoredWithTallWell);
+
+  // 2) A 1-cell softDrop (+1 -> MAX - 27) succeeds and also serializes/parses cleanly.
+  const softDropped = softDrop(parsed.snapshot.gameState);
+  assert.equal(softDropped.ok, true);
+  assert.equal(softDropped.state.score, MAX - 27);
+  const parsedAfterSoft = parseGameSnapshot(
+    serializeGameSnapshot(softDropped.state, 1700000000001)
+  );
+  assert.equal(parsedAfterSoft.ok, true);
+});
+
+test('table-driven level-boundary transitions near MAX_SAFE_INTEGER serialize and parse cleanly', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const cases = [
+    { startLines: 9, startLevel: 1, nextLevel: 2 },
+    { startLines: 19, startLevel: 2, nextLevel: 3 },
+    { startLines: 99, startLevel: 10, nextLevel: 11 },
+  ];
+
+  for (const c of cases) {
+    const base = createGame(11);
+    const board = base.board.map((row) => row.slice());
+    for (const y of [18, 19, 20, 21]) {
+      for (let x = 0; x < 9; x += 1) {
+        board[y][x] = { x, y };
+      }
+    }
+    const linePoints = 800 * c.startLevel;
+    const dropPoints = 36;
+    const preState: GameState = {
+      ...base,
+      board,
+      activePiece: { id: 999100, type: 'I', rotation: 1, origin: { x: 7, y: 0 } },
+      pieceCounter: 999100,
+      score: MAX - linePoints - dropPoints - 10,
+      totalLines: c.startLines,
+      level: c.startLevel,
+      status: 'running',
+    };
+
+    const preParsed = parseGameSnapshot(serializeGameSnapshot(preState, 1700000000000));
+    assert.equal(preParsed.ok, true, `pre lines=${c.startLines}`);
+
+    const post = hardDrop(preState);
+    assert.equal(post.ok, true);
+    assert.equal(post.state.level, c.nextLevel);
+    assert.equal(post.state.score, MAX - 10);
+
+    const postParsed = parseGameSnapshot(serializeGameSnapshot(post.state, 1700000000001));
+    assert.equal(postParsed.ok, true, `post lines=${post.state.totalLines}`);
+  }
 });
 
 test('deterministic continuation: restored state produces identical futures', () => {

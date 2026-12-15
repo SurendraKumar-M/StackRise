@@ -120,6 +120,7 @@ export function lockActivePiece(state: GameState): GameState {
     // state (piece locked, no line points applied) instead of corrupting
     // counters. Unreachable in legitimate play.
     if (
+      !Number.isSafeInteger(linePoints) ||
       !Number.isSafeInteger(nextScore) ||
       !Number.isSafeInteger(nextTotalLines) ||
       nextScore > Number.MAX_SAFE_INTEGER

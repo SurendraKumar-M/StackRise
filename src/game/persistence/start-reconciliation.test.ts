@@ -60,3 +60,17 @@ test('resolveStartCompletion: a newer start generation retries instead of cleari
   });
   assert.equal(completion.kind, 'retry-start');
 });
+
+test('resolveStartCompletion: unchanged attempted start that already carries offline score/lines saves latest', () => {
+  const attempted = hardDrop(createGame(1)).state;
+  const completion = resolveStartCompletion({
+    attemptedEngine: attempted,
+    latestEngine: attempted,
+    generationAtAttempt: 2,
+    currentGeneration: 2,
+  });
+  assert.equal(completion.kind, 'save-latest');
+  if (completion.kind === 'save-latest') {
+    assert.strictEqual(completion.engine, attempted);
+  }
+});

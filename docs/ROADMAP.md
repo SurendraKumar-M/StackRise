@@ -1,6 +1,6 @@
 # Roadmap
 
-This roadmap defines the intended phases for StackRise. Phase 0, Phase 1, Phase 2, and Phase 3 are complete; Phase 4 (animation, audio, haptics and polish) is next and has not been started.
+This roadmap defines the intended phases for StackRise. Phase 0, Phase 1, and Phase 2 are complete. Phase 3 implementation is present with fifth-pass audit corrections applied and is **not formally closed** (closure requires passing the fifth correction pass, an independent read-only audit, and any required human/device acceptance); Phase 4 (animation, audio, haptics and polish) has not been started.
 
 ## Phase 0 — Foundation and agent setup (Complete)
 
@@ -55,7 +55,7 @@ Closure notes:
 - The user also manually tested StackRise on a physical device and confirmed it works correctly (recorded as a user-performed smoke test in the verification README, separate from the agent-performed automated/emulator evidence).
 - Board swipe gestures were reviewed in code (`.runOnJS(true)` retained with documented rationale in `src/game/components/game-board.tsx`) but were not separately driven on-device during verification; on-screen buttons were used for verification taps.
 
-## Phase 3 — SQLite persistence (Complete)
+## Phase 3 — SQLite persistence (Audit corrections — Not closed)
 
 Goal: persist progress.
 
@@ -63,7 +63,7 @@ Tasks:
 
 - [x] Install `expo-sqlite` (~58.0.19 for SDK 58) via `npx expo install expo-sqlite`.
 - [x] Store high scores, settings, and resume data.
-- [x] Database migrations (`PRAGMA user_version`, schema v1).
+- [x] Database migrations (`PRAGMA user_version`, schema v2 with v1 → v2 migration).
 - [x] Load/save integration in the game controller.
 
 Closure notes:
@@ -72,10 +72,12 @@ Closure notes:
 - Autosave runs after every accepted transition through a serialized, coalescing write queue; session + statistics updates commit in single transactions (`accounted_lines` delta accounting prevents double-counting; failed saves roll back and retry cleanly). Game over finalizes statistics and removes the session atomically.
 - Player statistics (high score, best level, lifetime lines, games played) persist across sessions; BEST score is shown in the HUD. Settings storage exists with no UI yet (sound/haptics are Phase 4).
 - Recovery: corrupt or unsupported snapshots are quarantined (session cleared, statistics kept, fresh Ready game with a warning); storage failures never crash the app.
-- Verification: `npm test` 139 passed / 0 failed; typecheck, format check, and lint passed; Expo Doctor 19/20 with the pre-existing package-version mismatch recorded separately as a maintenance issue. Android manual acceptance (force-stop/relaunch restore, resume, deterministic continuation, restart, fresh install) was performed on a physical device; see `verification/phase-3/README.md`.
+- Verification: `npm test` 157 passed / 0 failed; typecheck, format check, and lint passed; Expo Doctor 19/20 with the pre-existing package-version mismatch recorded separately as a maintenance issue. Android manual acceptance (force-stop/relaunch restore, resume, deterministic continuation, restart, live v1→v2 migration, fresh install) was performed on a physical device; see `verification/phase-3/README.md` and `verification/phase-3/evidence/MANIFEST.json`.
 - Post-review audit corrections: verification evidence made trackable again (`.gitignore` `/verification` line removed); failed start/finalize writes now stay pending and retry without losing credits or double-counting `games_played`; database initialization retries after failure (lazy loader); background pause enqueues the exact paused snapshot synchronously before flushing (no passive-effect/timer ordering); persisted accounting metadata (`snapshot_version`, `accounted_lines`) is validated against the snapshot; snapshot counters require safe integers; all session/statistics writes use SDK 58 exclusive transactions. Regression tests cover each path, and the corrected background/start/game-over flows were re-verified on a physical device.
 - Second audit lifecycle corrections: transitions accepted during an in-flight new-game start are reconciled on completion (generation-tracked, latest-state save / superseded-start retry / finalize-after-accounting via the pure `resolveStartCompletion` helper); new-game accounting resolves before game-over finalization (including after initialization recovery); the controller ref backing background handling updates synchronously at dispatch time (tracked dispatch, no render mutation or passive-effect dependency); snapshot validation enforces safe-integer arithmetic headroom; the Node SQLite test adapter models per-transaction exclusive connections. Regression tests cover deferred-write races, restart-during-start, boundary arithmetic, overlapping exclusive transactions, and concurrent stores; corrected flows were re-verified on a physical device (see `verification/phase-3/README.md`).
-- Third audit corrections: superseded-game accounting is retained independently of session-active state (restart captures the previous game whenever one was started, with an owed-games counter so every genuinely started game counts exactly once across initialization failure, delayed starts, restarts, and game over); line deltas are computed from `accounted_lines` read inside the exclusive transaction (concurrent stores cannot double-credit; finalize is idempotent and supersede-safe; stale saves are refused); score validation derives its bound from actual engine arithmetic including level changes, and engine drop/lock/spawn paths guard safe-integer overflow by failing safe instead of corrupting counters; mismatched Phase 3 evidence pairs were marked non-authoritative and recaptured as matched screenshot/dump pairs. Test total is now 139.
+- Third audit corrections: superseded-game accounting is retained independently of session-active state (restart captures the previous game whenever one was started, with an owed-games counter so every genuinely started game counts exactly once across initialization failure, delayed starts, restarts, and game over); line deltas are computed from `accounted_lines` read inside the exclusive transaction (concurrent stores cannot double-credit; finalize is idempotent and supersede-safe; stale saves are refused); score validation derives its bound from actual engine arithmetic including level changes, and engine drop/lock/spawn paths guard safe-integer overflow by failing safe instead of corrupting counters; mismatched Phase 3 evidence pairs were marked non-authoritative and recaptured as matched screenshot/dump pairs.
+- Fourth correction pass: extracted `StackRisePersistenceCoordinator` with bounded O(1) superseded-game accounting across offline starts/restarts; added schema v2 persisted `session_id` and per-session monotonic `revision` (with v1 → v2 migration preserving existing stats and saves); aligned `validateGameState` and `lockActivePiece` safe-integer checks so legal level-ups near `MAX_SAFE_INTEGER` serialize and parse cleanly; added hook-coordinator integration tests against real SQLite; captured physical-device `pass4-*` verification pairs and generated `verification/phase-3/evidence/MANIFEST.json` with SHA-256 hashes.
+- Fifth correction pass (not formally closed; awaiting independent read-only audit and any required human/device acceptance): closed the `expectedPreviousSessionId: null` stale-start bypass in `GameSessionStore.startNewGame`, made invalid-session quarantine cleanup conditional on unchanged `(session_id, revision)` inside an exclusive transaction (`quarantinedDeleted`), fixed the immediate Start-before-passive-effect backgrounding race in `StackRisePersistenceCoordinator` (synchronous start registration + background flush awaiting in-flight start creation and queued paused snapshot), removed `/verification` from `.gitignore` so evidence files are visible to Git, and added deterministic dual-connection/coordinator regression tests. Test total is now 157.
 
 ## Phase 4 — Animation, audio, haptics and polish
 

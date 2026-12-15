@@ -129,14 +129,21 @@ class NodeSqliteConnection implements SqlDatabase {
 export class NodeSqliteDatabase implements SqlDatabase {
   private readonly directory: string;
   private readonly filename: string;
+  private readonly ownsDirectory: boolean;
   private readonly mainConnection: NodeSqliteConnection;
 
-  constructor() {
-    this.directory = mkdtempSync(join(tmpdir(), 'stackrise-persistence-test-'));
+  constructor(existingDirectory?: string) {
+    this.ownsDirectory = existingDirectory === undefined;
+    this.directory =
+      existingDirectory ?? mkdtempSync(join(tmpdir(), 'stackrise-persistence-test-'));
     this.filename = join(this.directory, 'test.db');
     const mainDb = new DatabaseSync(this.filename);
     mainDb.exec('PRAGMA journal_mode = WAL;');
     this.mainConnection = new NodeSqliteConnection(mainDb);
+  }
+
+  getDirectory(): string {
+    return this.directory;
   }
 
   execAsync(source: string): Promise<void> {
@@ -187,6 +194,8 @@ export class NodeSqliteDatabase implements SqlDatabase {
 
   close(): void {
     this.mainConnection.close();
-    rmSync(this.directory, { recursive: true, force: true });
+    if (this.ownsDirectory) {
+      rmSync(this.directory, { recursive: true, force: true });
+    }
   }
 }

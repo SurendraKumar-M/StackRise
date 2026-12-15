@@ -1,5 +1,5 @@
 export const DATABASE_NAME = 'stackrise.db';
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export const GAME_SESSION_TABLE = 'game_session';
 export const PLAYER_STATS_TABLE = 'player_stats';
@@ -8,9 +8,11 @@ export const APP_SETTINGS_TABLE = 'app_settings';
 /** Singleton row id for the one unfinished game and the one stats record. */
 export const SINGLETON_ID = 1;
 
-export const SCHEMA_V1_SQL = `
+export const SCHEMA_V2_SQL = `
 CREATE TABLE IF NOT EXISTS ${GAME_SESSION_TABLE} (
   id INTEGER PRIMARY KEY CHECK (id = ${SINGLETON_ID}),
+  session_id TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
   snapshot_version INTEGER NOT NULL,
   snapshot_json TEXT NOT NULL,
   accounted_lines INTEGER NOT NULL DEFAULT 0,

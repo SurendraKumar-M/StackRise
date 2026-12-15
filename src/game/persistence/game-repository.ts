@@ -2,6 +2,8 @@ import type { SqlDatabase } from './database';
 import { GAME_SESSION_TABLE, SINGLETON_ID } from './schema';
 
 export interface GameSessionRecord {
+  readonly sessionId: string;
+  readonly revision: number;
   readonly snapshotVersion: number;
   readonly snapshotJson: string;
   readonly accountedLines: number;
@@ -9,6 +11,8 @@ export interface GameSessionRecord {
 }
 
 interface GameSessionRow {
+  session_id: string;
+  revision: number;
   snapshot_version: number;
   snapshot_json: string;
   accounted_lines: number;
@@ -17,7 +21,7 @@ interface GameSessionRow {
 
 export async function loadGameSession(db: SqlDatabase): Promise<GameSessionRecord | null> {
   const row = await db.getFirstAsync<GameSessionRow>(
-    `SELECT snapshot_version, snapshot_json, accounted_lines, saved_at
+    `SELECT session_id, revision, snapshot_version, snapshot_json, accounted_lines, saved_at
      FROM ${GAME_SESSION_TABLE} WHERE id = ?;`,
     [SINGLETON_ID]
   );
@@ -25,6 +29,8 @@ export async function loadGameSession(db: SqlDatabase): Promise<GameSessionRecor
     return null;
   }
   return {
+    sessionId: row.session_id,
+    revision: row.revision,
     snapshotVersion: row.snapshot_version,
     snapshotJson: row.snapshot_json,
     accountedLines: row.accounted_lines,
@@ -35,15 +41,19 @@ export async function loadGameSession(db: SqlDatabase): Promise<GameSessionRecor
 export async function saveGameSession(db: SqlDatabase, record: GameSessionRecord): Promise<void> {
   await db.runAsync(
     `INSERT INTO ${GAME_SESSION_TABLE}
-       (id, snapshot_version, snapshot_json, accounted_lines, saved_at)
-     VALUES (?, ?, ?, ?, ?)
+       (id, session_id, revision, snapshot_version, snapshot_json, accounted_lines, saved_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
+       session_id = excluded.session_id,
+       revision = excluded.revision,
        snapshot_version = excluded.snapshot_version,
        snapshot_json = excluded.snapshot_json,
        accounted_lines = excluded.accounted_lines,
        saved_at = excluded.saved_at;`,
     [
       SINGLETON_ID,
+      record.sessionId,
+      record.revision,
       record.snapshotVersion,
       record.snapshotJson,
       record.accountedLines,

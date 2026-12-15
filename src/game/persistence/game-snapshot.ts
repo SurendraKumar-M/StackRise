@@ -31,12 +31,6 @@ export type SnapshotParseResult =
 const GAME_STATUSES: readonly GameStatus[] = ['running', 'paused', 'gameover'];
 const TETROMINO_TYPES: readonly TetrominoType[] = ['I', 'O', 'T', 'S', 'Z', 'J', 'L'];
 const MAX_UINT32 = 0xffffffff;
-/** Max pieces one lock can spawn (active replacement + 3 preview refills), plus margin. */
-const PIECE_COUNTER_HEADROOM = 8;
-/** Max lines one lock can clear (a Tetris). */
-const MAX_LINES_PER_LOCK = 4;
-/** Max drop points one lock can add (hard drop <=21 cells x 2 points, plus margin). */
-const MAX_DROP_POINTS_PER_LOCK = 44;
 
 export function serializeGameSnapshot(gameState: GameState, savedAt: number): string {
   const snapshot: PersistedGameSnapshotV1 = {
@@ -108,22 +102,13 @@ export function validateGameState(value: unknown): GameState | null {
     return null;
   }
   const pieceCounter: number = value.pieceCounter;
-  // Arithmetic headroom: a restored state must survive at least one legal
-  // transition without any counter becoming an unsafe integer. One lock can
-  // spawn up to 4 pieces (active + preview refill) and clear up to 4 lines;
-  // one lock can add at most 800 * level (Tetris) plus 64 drop points to the
-  // score. `level` is already pinned to `updateLevel(totalLines)` above, so
-  // the score bound also caps totalLines/level growth. All bounds are far
-  // beyond any reachable legitimate game.
-  if (pieceCounter > Number.MAX_SAFE_INTEGER - PIECE_COUNTER_HEADROOM) {
-    return null;
-  }
-  if (value.totalLines > Number.MAX_SAFE_INTEGER - MAX_LINES_PER_LOCK) {
-    return null;
-  }
-  if (value.score > Number.MAX_SAFE_INTEGER - 800 * value.level - MAX_DROP_POINTS_PER_LOCK) {
-    return null;
-  }
+  // Every restored score, line total, and piece counter must be a safe
+  // non-negative integer (`<= Number.MAX_SAFE_INTEGER`) with `level` pinned to
+  // `updateLevel(totalLines)`. The engine itself guards every drop, line
+  // clear, and spawn against safe-integer overflow (refusing unsafe drops and
+  // failing safe to `gameover` on overflowing locks or spawns), so every
+  // legal engine state—including level-up transitions near the limit—
+  // serializes and parses cleanly without false quarantine.
   if (!isUint32(value.rngSeed)) {
     return null;
   }

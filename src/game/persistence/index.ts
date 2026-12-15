@@ -18,8 +18,20 @@ export { LazyStoreLoader } from './lazy-store';
 export { StartCompletion, resolveStartCompletion } from './start-reconciliation';
 export { runMigrations } from './migrations';
 export { CURRENT_SCHEMA_VERSION, DATABASE_NAME } from './schema';
+export { createSessionId } from './session-id';
 export { getSetting, setSetting } from './settings-repository';
-export { GameSessionStore, LoadInitialResult, SnapshotRecovery } from './session-store';
+export {
+  EMPTY_PENDING_AGGREGATE,
+  FinalizeGameOverOptions,
+  GameSessionStore,
+  LoadInitialResult,
+  MAX_SESSION_REVISION,
+  PendingAggregate,
+  SaveProgressOptions,
+  SnapshotRecovery,
+  StartNewGameOptions,
+  SupersededPersistedSession,
+} from './session-store';
 export {
   DEFAULT_PLAYER_STATS,
   PlayerStats,

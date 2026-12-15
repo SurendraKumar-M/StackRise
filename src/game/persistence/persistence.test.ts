@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { GameState, createGame, hardDrop } from '@/game/engine';
 import { AutosaveQueue } from './autosave-queue';
 import type { SqlDatabase } from './database';
-import { serializeGameSnapshot } from './game-snapshot';
+import { SNAPSHOT_VERSION, serializeGameSnapshot } from './game-snapshot';
 import { clearGameSession, loadGameSession, saveGameSession } from './game-repository';
 import { LazyStoreLoader } from './lazy-store';
 import { runMigrations } from './migrations';
@@ -46,6 +46,8 @@ test('migration from an empty database creates the schema and is idempotent', as
 
   // Second run is a no-op and preserves existing rows.
   await saveGameSession(db, {
+    sessionId: 'sess-migration-check',
+    revision: 1,
     snapshotVersion: 1,
     snapshotJson: '{}',
     accountedLines: 3,
@@ -54,6 +56,75 @@ test('migration from an empty database creates the schema and is idempotent', as
   await runMigrations(db);
   const session = await loadGameSession(db);
   assert.equal(session?.accountedLines, 3);
+  assert.equal(session?.sessionId, 'sess-migration-check');
+  assert.equal(session?.revision, 1);
+  db.close();
+});
+
+test('migration from v1 database preserves saved session and stats while adding session_id and revision', async () => {
+  const db = new NodeSqliteDatabase();
+  // Create a v1 database layout directly.
+  await db.execAsync(`
+    CREATE TABLE game_session (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      snapshot_version INTEGER NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      accounted_lines INTEGER NOT NULL DEFAULT 0,
+      saved_at INTEGER NOT NULL
+    );
+    CREATE TABLE player_stats (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      high_score INTEGER NOT NULL DEFAULT 0,
+      best_level INTEGER NOT NULL DEFAULT 0,
+      lifetime_lines INTEGER NOT NULL DEFAULT 0,
+      games_played INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE app_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO player_stats (id, high_score, best_level, lifetime_lines, games_played, updated_at)
+    VALUES (1, 450, 3, 25, 4, 1000);
+  `);
+  const savedV1 = stateWith(200, 5);
+  await db.runAsync(
+    `INSERT INTO game_session (id, snapshot_version, snapshot_json, accounted_lines, saved_at)
+     VALUES (1, 1, ?, 5, 1000);`,
+    [serializeGameSnapshot(savedV1, 1000)]
+  );
+  await db.execAsync('PRAGMA user_version = 1;');
+
+  await runMigrations(db);
+  const versionRow = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version;');
+  assert.equal(versionRow?.user_version, CURRENT_SCHEMA_VERSION);
+
+  const migratedRow = await loadGameSession(db);
+  assert.ok(migratedRow);
+  assert.ok(migratedRow.sessionId.length > 0);
+  assert.equal(migratedRow.revision, 1);
+  assert.equal(migratedRow.accountedLines, 5);
+
+  const store = new GameSessionStore(db, () => 2000);
+  const loaded = await store.loadInitial();
+  assert.equal(loaded.recovery, 'none');
+  assert.deepEqual(loaded.snapshot?.gameState, savedV1);
+  assert.equal(loaded.revision, 1);
+  assert.equal(loaded.stats.highScore, 450);
+  assert.equal(loaded.stats.bestLevel, 3);
+  assert.equal(loaded.stats.lifetimeLines, 25);
+  assert.equal(loaded.stats.gamesPlayed, 4);
+
+  // Subsequent save advances revision to 2, rejects stale revision 1.
+  await store.saveSnapshot(stateWith(260, 7));
+  const afterSave = await loadGameSession(db);
+  assert.equal(afterSave?.revision, 2);
+  await assert.rejects(
+    store.saveSnapshot(stateWith(210, 7), { sessionId: migratedRow.sessionId, revision: 1 })
+  );
+  const stats = await loadPlayerStats(db);
+  assert.equal(stats.lifetimeLines, 27);
   db.close();
 });
 
@@ -164,6 +235,8 @@ test('corrupt and unsupported snapshots are quarantined without losing statistic
   await store.startNewGame(stateWith(90, 2), null);
 
   await saveGameSession(db, {
+    sessionId: 'sess-corrupt',
+    revision: 1,
     snapshotVersion: 1,
     snapshotJson: '{broken json',
     accountedLines: 2,
@@ -176,6 +249,8 @@ test('corrupt and unsupported snapshots are quarantined without losing statistic
   assert.equal(await loadGameSession(db), null);
 
   await saveGameSession(db, {
+    sessionId: 'sess-unsupported',
+    revision: 1,
     snapshotVersion: 99,
     snapshotJson: JSON.stringify({
       snapshotVersion: 99,
@@ -234,6 +309,8 @@ test('transaction rollback: explicit transaction discards partial writes', async
   await assert.rejects(
     db.withTransactionAsync(async () => {
       await saveGameSession(db, {
+        sessionId: 'sess-rollback',
+        revision: 1,
         snapshotVersion: 1,
         snapshotJson: serializeGameSnapshot(stateWith(1, 0), 6000),
         accountedLines: 0,
@@ -331,12 +408,21 @@ test('restored snapshot continues deterministically after reload through the sto
 });
 
 test('persisted accounting metadata is validated against the snapshot', async () => {
-  const cases: { name: string; snapshotVersion: number; accountedLines: number }[] = [
+  const cases: {
+    name: string;
+    sessionId?: string;
+    revision?: number;
+    snapshotVersion: number;
+    accountedLines: number;
+  }[] = [
     { name: 'row version mismatch', snapshotVersion: 99, accountedLines: 1 },
     { name: 'negative accounted lines', snapshotVersion: 1, accountedLines: -1 },
     { name: 'fractional accounted lines', snapshotVersion: 1, accountedLines: 1.5 },
     { name: 'unsafe accounted lines', snapshotVersion: 1, accountedLines: 2 ** 53 },
     { name: 'accounted lines exceed total lines', snapshotVersion: 1, accountedLines: 3 },
+    { name: 'empty session_id', sessionId: '', snapshotVersion: 1, accountedLines: 1 },
+    { name: 'zero revision', revision: 0, snapshotVersion: 1, accountedLines: 1 },
+    { name: 'unsafe revision', revision: 2 ** 53, snapshotVersion: 1, accountedLines: 1 },
   ];
 
   for (const testCase of cases) {
@@ -347,6 +433,8 @@ test('persisted accounting metadata is validated against the snapshot', async ()
     await store.flush();
 
     await saveGameSession(db, {
+      sessionId: testCase.sessionId ?? store.getActiveSessionId() ?? 'sess-meta',
+      revision: testCase.revision ?? 2,
       snapshotVersion: testCase.snapshotVersion,
       snapshotJson: serializeGameSnapshot(stateWith(120, 2), 8000),
       accountedLines: testCase.accountedLines,
@@ -513,6 +601,8 @@ test('exclusive transaction isolation: main-connection writes cannot join or sur
 
   const txPromise = db.withExclusiveTransactionAsync(async (txn) => {
     await saveGameSession(txn, {
+      sessionId: 'sess-iso',
+      revision: 1,
       snapshotVersion: 1,
       snapshotJson: serializeGameSnapshot(stateWith(1, 0), 15000),
       accountedLines: 0,
@@ -618,6 +708,8 @@ test('overlapping exclusive transactions: the second fails busy instead of nesti
   const db = await migratedDb();
   const gate = deferred();
   const record = {
+    sessionId: 'sess-overlap',
+    revision: 1,
     snapshotVersion: 1,
     snapshotJson: serializeGameSnapshot(stateWith(1, 0), 19000),
     accountedLines: 0,
@@ -784,28 +876,25 @@ test('concurrent stores with different progress credit the maximum delta exactly
   const storeB = new GameSessionStore(db, () => 25001);
   await storeB.loadInitial();
 
-  // One writer may lose the exclusive-lock race per round (busy error,
-  // rolled back); retrying as the hook does on later transitions must
-  // converge to exactly the furthest progress, credited once.
-  for (let round = 0; round < 5; round += 1) {
-    storeA.scheduleSave(stateWith(30, 3));
-    storeB.scheduleSave(stateWith(50, 5));
-    await Promise.allSettled([storeA.flush(), storeB.flush()]);
-    const current = await loadPlayerStats(db);
-    if (current.lifetimeLines === 5) {
-      break;
-    }
-  }
-  // B's own later transitions retry its save until it lands.
-  for (let round = 0; round < 5; round += 1) {
+  // One writer may lose the exclusive-lock or revision race per round
+  // (busy error or stale revision, rolled back); reloading to pick up the
+  // winning revision and retrying converges to the furthest progress, credited
+  // once, while the out-of-date writer is rejected.
+  storeA.scheduleSave(stateWith(30, 3));
+  storeB.scheduleSave(stateWith(50, 5));
+  await Promise.allSettled([storeA.flush(), storeB.flush()]);
+
+  let current = await loadPlayerStats(db);
+  if (current.lifetimeLines < 5) {
+    await storeB.loadInitial();
     storeB.scheduleSave(stateWith(50, 5));
     await storeB.flush();
-    const current = await loadPlayerStats(db);
-    if (current.lifetimeLines === 5) {
-      break;
-    }
+    current = await loadPlayerStats(db);
   }
-  // A stale save from A must now be refused without regressing the row.
+  assert.equal(current.lifetimeLines, 5);
+
+  // A stale save from A (still holding an older revision) must be refused
+  // without regressing the row.
   const staleErrors: unknown[] = [];
   storeA.onSaveError = (error) => staleErrors.push(error);
   storeA.scheduleSave(stateWith(30, 3));
@@ -861,6 +950,300 @@ test('repeated finalization credits lines exactly once', async () => {
   assert.equal(stats.lifetimeLines, 6);
   assert.equal(stats.highScore, 90);
   assert.equal(await loadGameSession(db), null);
+  db.close();
+});
+
+test('same-seed games receive distinct session IDs and old sessions cannot mutate or finalize newer ones', async () => {
+  const dbA = await migratedDb();
+  const dbB = new NodeSqliteDatabase(dbA.getDirectory());
+  const storeA = new GameSessionStore(dbA, () => 28000);
+  const storeB = new GameSessionStore(dbB, () => 28001);
+
+  // Start Game 1 with seed 99 on connection A.
+  const session1 = await storeA.startNewGame(stateWith(0, 0), null);
+  await storeA.saveSnapshot(stateWith(60, 3));
+
+  // Connection B loads Game 1, then Game 2 starts with the SAME seed 99.
+  const loadedB = await storeB.loadInitial();
+  assert.equal(loadedB.sessionId, session1);
+
+  const session2 = await storeA.startNewGame(stateWith(10, 0), stateWith(60, 3));
+  assert.notEqual(session2, session1);
+
+  // Stale storeB tries to save, replace, and finalize Game 1 (same rngSeed = 99!).
+  await assert.rejects(storeB.saveSnapshot(stateWith(999, 10)));
+  await assert.rejects(storeB.startNewGame(stateWith(0, 0), stateWith(999, 10)));
+  await storeB.finalizeGameOver({
+    ...stateWith(999, 10),
+    status: 'gameover',
+    activePiece: null,
+  });
+
+  // Session 2 must remain intact and uncredited for storeB's stale operations.
+  const currentRow = await loadGameSession(dbA);
+  assert.ok(currentRow);
+  assert.equal(currentRow.sessionId, session2);
+  assert.equal(JSON.parse(currentRow.snapshotJson).gameState.score, 10);
+  const stats = await loadPlayerStats(dbA);
+  assert.equal(stats.gamesPlayed, 2);
+  assert.equal(stats.highScore, 60);
+  assert.equal(stats.lifetimeLines, 3);
+
+  dbB.close();
+  dbA.close();
+});
+
+test('stale new-game replacement after previous session finalization does not double-credit', async () => {
+  const dbA = await migratedDb();
+  const dbB = new NodeSqliteDatabase(dbA.getDirectory());
+  const storeA = new GameSessionStore(dbA, () => 29000);
+  const storeB = new GameSessionStore(dbB, () => 29001);
+
+  await storeA.startNewGame(stateWith(0, 0), null);
+  await storeA.saveSnapshot(stateWith(80, 4));
+  await storeB.loadInitial();
+
+  // storeA finalizes S1 (credits 4 lines, clears game_session).
+  await storeA.finalizeGameOver({ ...stateWith(80, 4), status: 'gameover', activePiece: null });
+  assert.equal(await loadGameSession(dbA), null);
+
+  // storeB (holding stale metadata for S1) starts S2 passing S1's snapshot as previous.
+  // Because storeB knew S1 existed and row is now absent, S1 must NOT be credited again.
+  await storeB.startNewGame(stateWith(0, 0), stateWith(80, 4));
+  const stats = await loadPlayerStats(dbA);
+  assert.equal(stats.gamesPlayed, 2);
+  assert.equal(stats.lifetimeLines, 4);
+  assert.equal(stats.highScore, 80);
+
+  dbB.close();
+  dbA.close();
+});
+
+test('stale save with equal line count (0 lines) cannot overwrite newer score via monotonic revision', async () => {
+  const dbA = await migratedDb();
+  const dbB = new NodeSqliteDatabase(dbA.getDirectory());
+  const storeA = new GameSessionStore(dbA, () => 30000);
+  const storeB = new GameSessionStore(dbB, () => 30001);
+
+  const sessionId = await storeA.startNewGame(stateWith(0, 0), null);
+  const loadedB = await storeB.loadInitial();
+  assert.equal(loadedB.revision, 1);
+
+  // storeA saves score=80 with totalLines=0 -> revision 2.
+  await storeA.saveSnapshot(stateWith(80, 0));
+  const rowAfterA = await loadGameSession(dbA);
+  assert.equal(rowAfterA?.revision, 2);
+  assert.equal(JSON.parse(rowAfterA!.snapshotJson).gameState.score, 80);
+
+  // storeB still had revision 1 and attempts to save score=0 with totalLines=0 (revision 2).
+  const staleErrors: unknown[] = [];
+  storeB.onSaveError = (err) => staleErrors.push(err);
+  await assert.rejects(storeB.saveSnapshot(stateWith(0, 0)));
+  storeB.scheduleSave(stateWith(0, 0));
+  await storeB.flush();
+  assert.equal(staleErrors.length, 1);
+
+  const persisted = await loadGameSession(dbA);
+  assert.ok(persisted);
+  assert.equal(persisted.sessionId, sessionId);
+  assert.equal(persisted.revision, 2);
+  assert.equal(JSON.parse(persisted.snapshotJson).gameState.score, 80);
+
+  dbB.close();
+  dbA.close();
+});
+
+test('out-of-order revisions and revision exhaustion are rejected without regressing session', async () => {
+  const db = await migratedDb();
+  const store = new GameSessionStore(db, () => 31000);
+  const sessionId = await store.startNewGame(stateWith(0, 0), null);
+
+  // Revision 3 arrives first, then revision 2 arrives late -> rejected.
+  await store.saveSnapshot(stateWith(120, 2), { sessionId, revision: 3 });
+  await assert.rejects(store.saveSnapshot(stateWith(40, 1), { sessionId, revision: 2 }));
+
+  let row = await loadGameSession(db);
+  assert.equal(row?.revision, 3);
+  assert.equal(JSON.parse(row!.snapshotJson).gameState.score, 120);
+
+  // Revision exhaustion at MAX_SAFE_INTEGER: saving past MAX_SAFE_INTEGER fails safely.
+  await store.saveSnapshot(stateWith(130, 2), {
+    sessionId,
+    revision: Number.MAX_SAFE_INTEGER,
+  });
+  await assert.rejects(store.saveSnapshot(stateWith(140, 3)));
+  row = await loadGameSession(db);
+  assert.equal(row?.revision, Number.MAX_SAFE_INTEGER);
+  assert.equal(JSON.parse(row!.snapshotJson).gameState.score, 130);
+  db.close();
+});
+
+test('concurrent multi-connection save/finalize/start interleavings maintain exact accounting', async () => {
+  const dbA = await migratedDb();
+  const dbB = new NodeSqliteDatabase(dbA.getDirectory());
+  const storeA = new GameSessionStore(dbA, () => 32000);
+  const storeB = new GameSessionStore(dbB, () => 32001);
+
+  const session1 = await storeA.startNewGame(stateWith(0, 0), null);
+  await storeB.loadInitial();
+
+  // Race: storeA advances S1 to 5 lines while storeB finalizes S1 at 5 lines or starts S2.
+  const saveA = storeA.saveSnapshot(stateWith(100, 5));
+  const finalizeB = storeB.finalizeGameOver(
+    { ...stateWith(100, 5), status: 'gameover', activePiece: null },
+    { sessionId: session1 }
+  );
+  await Promise.allSettled([saveA, finalizeB]);
+
+  // If finalize lost the lock race while saveA held it, finalize retries cleanly.
+  await storeB.finalizeGameOver(
+    { ...stateWith(100, 5), status: 'gameover', activePiece: null },
+    { sessionId: session1 }
+  );
+  // Subsequent stale save on S1 must fail and never resurrect S1.
+  await assert.rejects(storeA.saveSnapshot(stateWith(150, 7)));
+
+  const stats = await loadPlayerStats(dbA);
+  assert.equal(stats.gamesPlayed, 1);
+  assert.equal(stats.lifetimeLines, 5);
+  assert.equal(stats.highScore, 100);
+  assert.equal(await loadGameSession(dbA), null);
+
+  dbB.close();
+  dbA.close();
+});
+
+test('stale start with expectedPreviousSessionId: null rejects when another session exists, while exact previous session ID authorizes replacement', async () => {
+  const dbA = await migratedDb();
+  const dbB = new NodeSqliteDatabase(dbA.getDirectory());
+  const storeA = new GameSessionStore(dbA, () => 33000);
+  const storeB = new GameSessionStore(dbB, () => 33001);
+
+  // Store A loads when no session exists (expectedPreviousSessionId defaults to null).
+  const initialA = await storeA.loadInitial();
+  assert.equal(initialA.sessionId, null);
+
+  // Store B creates a session and saves nonzero progress.
+  const sessionB = await storeB.startNewGame(stateWith(0, 0), null);
+  await storeB.saveSnapshot(stateWith(140, 2));
+
+  // Store A's stale starts (explicit null and implicit null) must both be rejected.
+  await assert.rejects(
+    storeA.startNewGame(stateWith(0, 0), null, 1, { expectedPreviousSessionId: null }),
+    /unexpected session already exists/
+  );
+  await assert.rejects(
+    storeA.startNewGame(stateWith(0, 0), null),
+    /unexpected session already exists/
+  );
+
+  // Verify Store B's session ID, snapshot, score, and stats are untouched.
+  const rowAfterReject = await loadGameSession(dbA);
+  assert.ok(rowAfterReject);
+  assert.equal(rowAfterReject.sessionId, sessionB);
+  assert.equal(rowAfterReject.revision, 2);
+  assert.equal(JSON.parse(rowAfterReject.snapshotJson).gameState.score, 140);
+  let stats = await loadPlayerStats(dbA);
+  assert.equal(stats.gamesPlayed, 1);
+  assert.equal(stats.highScore, 140);
+  assert.equal(stats.lifetimeLines, 2);
+
+  // Explicit replacement supplying the exact current session ID succeeds.
+  const sessionA = await storeA.startNewGame(stateWith(0, 0), null, 1, {
+    expectedPreviousSessionId: sessionB,
+    supersededPersisted: { sessionId: sessionB, score: 140, level: 1, totalLines: 2 },
+  });
+  assert.notEqual(sessionA, sessionB);
+  const rowAfterReplace = await loadGameSession(dbA);
+  assert.ok(rowAfterReplace);
+  assert.equal(rowAfterReplace.sessionId, sessionA);
+  stats = await loadPlayerStats(dbA);
+  assert.equal(stats.gamesPlayed, 2);
+
+  dbB.close();
+  dbA.close();
+});
+
+test('conditional invalid-session cleanup preserves replacement session created before quarantine executes', async () => {
+  const dbA = await migratedDb();
+  const dbB = new NodeSqliteDatabase(dbA.getDirectory());
+
+  await saveGameSession(dbA, {
+    sessionId: 'corrupt-sess-1',
+    revision: 1,
+    snapshotVersion: SNAPSHOT_VERSION,
+    snapshotJson: '{not-valid-json',
+    accountedLines: 0,
+    savedAt: 1000,
+  });
+
+  const cleanupEntered = deferred();
+  const resumeCleanup = deferred();
+  let pausedOnce = false;
+  const wrapForCleanupGate = (target: SqlDatabase): SqlDatabase => ({
+    execAsync: (sql) => target.execAsync(sql),
+    runAsync: (sql, params) => target.runAsync(sql, params),
+    getFirstAsync: (sql, params) => target.getFirstAsync(sql, params),
+    getAllAsync: (sql, params) => target.getAllAsync(sql, params),
+    withTransactionAsync: (task) => target.withTransactionAsync((txn) => task(txn)),
+    withExclusiveTransactionAsync: async (task) => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        cleanupEntered.resolve();
+        await resumeCleanup.promise;
+      }
+      return target.withExclusiveTransactionAsync(task);
+    },
+  });
+
+  const storeA = new GameSessionStore(wrapForCleanupGate(dbA), () => 34000);
+  const storeB = new GameSessionStore(dbB, () => 34001);
+
+  // Store A reads the invalid row and pauses before entering quarantine cleanup.
+  const loadPromiseA = storeA.loadInitial();
+  await cleanupEntered.promise;
+
+  // Store B recovers and creates a valid replacement session.
+  const loadB = await storeB.loadInitial();
+  assert.equal(loadB.recovery, 'corrupt-snapshot');
+  assert.equal(loadB.quarantinedDeleted, true);
+  const sessionB = await storeB.startNewGame(stateWith(75, 1), null);
+  await storeB.saveSnapshot(stateWith(125, 2));
+
+  // Resume Store A's stale cleanup; replacement session must survive intact.
+  resumeCleanup.resolve();
+  const loadA = await loadPromiseA;
+  assert.equal(loadA.snapshot, null);
+  assert.equal(loadA.quarantinedDeleted, false);
+
+  const rowAfter = await loadGameSession(dbA);
+  assert.ok(rowAfter);
+  assert.equal(rowAfter.sessionId, sessionB);
+  assert.equal(rowAfter.revision, 2);
+  assert.equal(JSON.parse(rowAfter.snapshotJson).gameState.score, 125);
+
+  dbB.close();
+  dbA.close();
+});
+
+test('corrupt session is quarantined and reported as deleted when not replaced', async () => {
+  const db = await migratedDb();
+  await saveGameSession(db, {
+    sessionId: 'corrupt-only-1',
+    revision: 3,
+    snapshotVersion: SNAPSHOT_VERSION,
+    snapshotJson: '{"snapshotVersion":1,"savedAt":1,"gameState":{}}',
+    accountedLines: 0,
+    savedAt: 1000,
+  });
+
+  const store = new GameSessionStore(db, () => 35000);
+  const result = await store.loadInitial();
+  assert.equal(result.snapshot, null);
+  assert.equal(result.recovery, 'corrupt-snapshot');
+  assert.equal(result.quarantinedDeleted, true);
+  assert.equal(await loadGameSession(db), null);
+
   db.close();
 });
 
